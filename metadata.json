@@ -1,0 +1,6 @@
+{
+  "name": "ZL AI",
+  "description": "Mobile-first AI assistant workspace with specialized tools for chat, coding, web building, graphic design, video editing, writing, Telegram workflows, task planning, and file analysis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

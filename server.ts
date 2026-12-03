@@ -1,0 +1,313 @@
+import 'dotenv/config';
+import express from 'express';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { GoogleGenAI, type Content, type Part } from '@google/genai';
+import {
+  ALLOWED_ASSISTANT_IDS,
+  ALLOWED_BINARY_MIME_TYPES,
+  ASSISTANT_SYSTEM_PROMPTS,
+  getThinkingLevelForAssistant,
+  type ServerAssistantId,
+} from './server/assistantsPrompts.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const MODEL_NAME = 'gemini-4-hydrogen';
+const MAX_MESSAGES = 40;
+const MAX_MESSAGE_CHARS = 32000;
+const MAX_ATTACHMENTS_PER_MSG = 4;
+const MAX_ATTACHMENT_BASE64_CHARS = 8 * 1024 * 1024;
+const MAX_ATTACHMENT_TEXT_CHARS = 120000;
+
+interface IncomingAttachment {
+  name?: unknown;
+  mimeType?: unknown;
+  base64Data?: unknown;
+  textContent?: unknown;
+}
+
+interface IncomingMessage {
+  role?: unknown;
+  text?: unknown;
+  attachments?: unknown;
+}
+
+function createGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    return null;
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+function extractReadableErrorMessage(raw: string): string {
+  let current = raw.trim();
+  for (let depth = 0; depth < 3; depth++) {
+    if (!current.startsWith('{')) break;
+    try {
+      const parsed = JSON.parse(current) as { error?: { message?: string } | string; message?: string };
+      if (parsed && typeof parsed.error === 'object' && parsed.error?.message) {
+        current = parsed.error.message.trim();
+      } else if (typeof parsed?.message === 'string') {
+        current = parsed.message.trim();
+      } else {
+        break;
+      }
+    } catch {
+      break;
+    }
+  }
+  return current;
+}
+
+function isTransientUpstreamError(err: unknown): boolean {
+  const raw = err instanceof Error ? err.message : String(err);
+  const lower = raw.toLowerCase();
+  return (
+    lower.includes('503') ||
+    lower.includes('unavailable') ||
+    lower.includes('high demand') ||
+    lower.includes('econnreset') ||
+    lower.includes('etimedout')
+  );
+}
+
+function formatGeminiError(err: unknown): { status: number; message: string } {
+  const raw = err instanceof Error ? err.message : String(err);
+  const readable = extractReadableErrorMessage(raw);
+  const lower = `${raw} ${readable}`.toLowerCase();
+
+  if (lower.includes('api_key_invalid') || lower.includes('permission_denied') || lower.includes('403')) {
+    return {
+      status: 401,
+      message: 'Gemini API key is invalid or missing permissions. Check Settings > Secrets in AI Studio.',
+    };
+  }
+  if (lower.includes('resource_exhausted') || lower.includes('429') || lower.includes('quota')) {
+    return {
+      status: 429,
+      message: 'Rate limit or quota reached for Gemini API. Please wait a moment and try again.',
+    };
+  }
+  if (lower.includes('503') || lower.includes('unavailable') || lower.includes('high demand')) {
+    return {
+      status: 503,
+      message: 'Gemini is temporarily experiencing high demand. Please wait a few seconds and tap Retry.',
+    };
+  }
+  if (lower.includes('not_found') || lower.includes('404')) {
+    return {
+      status: 404,
+      message: `Model "${MODEL_NAME}" was not found or is unavailable for this API key.`,
+    };
+  }
+  return {
+    status: 500,
+    message: readable || 'Unable to complete the Gemini request.',
+  };
+}
+
+function buildContentParts(msg: IncomingMessage): Part[] {
+  const parts: Part[] = [];
+
+  if (Array.isArray(msg.attachments)) {
+    const bounded = msg.attachments.slice(0, MAX_ATTACHMENTS_PER_MSG) as IncomingAttachment[];
+    for (const att of bounded) {
+      if (!att || typeof att !== 'object') continue;
+      const name = typeof att.name === 'string' ? att.name.slice(0, 180) : 'attachment';
+      const mimeType = typeof att.mimeType === 'string' ? att.mimeType.trim() : '';
+
+      if (typeof att.textContent === 'string' && att.textContent.length > 0) {
+        const clippedText = att.textContent.slice(0, MAX_ATTACHMENT_TEXT_CHARS);
+        parts.push({
+          text: `[Attached file: ${name} (${mimeType || 'text/plain'})]\n\`\`\`\n${clippedText}\n\`\`\``,
+        });
+      } else if (
+        typeof att.base64Data === 'string' &&
+        att.base64Data.length > 0 &&
+        att.base64Data.length <= MAX_ATTACHMENT_BASE64_CHARS &&
+        ALLOWED_BINARY_MIME_TYPES.has(mimeType)
+      ) {
+        parts.push({
+          inlineData: {
+            mimeType,
+            data: att.base64Data,
+          },
+        });
+        parts.push({
+          text: `[Attached binary file: ${name}]`,
+        });
+      }
+    }
+  }
+
+  const text = typeof msg.text === 'string' ? msg.text.slice(0, MAX_MESSAGE_CHARS).trim() : '';
+  if (text.length > 0) {
+    parts.push({ text });
+  } else if (parts.length > 0) {
+    parts.push({ text: 'Please analyze the attached file(s).' });
+  }
+
+  return parts;
+}
+
+async function startServer() {
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '16mb' }));
+
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
+
+  app.get('/api/health', (_req, res) => {
+    const apiKeyConfigured = Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 0);
+    res.json({
+      ok: true,
+      apiKeyConfigured,
+      model: MODEL_NAME,
+    });
+  });
+
+  app.post('/api/chat', async (req, res) => {
+    const body = req.body as { assistantId?: unknown; messages?: unknown } | undefined;
+    if (!body || typeof body !== 'object') {
+      res.status(400).json({ error: 'Invalid request payload.' });
+      return;
+    }
+
+    const assistantIdRaw = typeof body.assistantId === 'string' ? body.assistantId : 'ai-chat';
+    if (!ALLOWED_ASSISTANT_IDS.has(assistantIdRaw)) {
+      res.status(400).json({ error: 'Unsupported assistant mode requested.' });
+      return;
+    }
+    const assistantId = assistantIdRaw as ServerAssistantId;
+
+    if (!Array.isArray(body.messages) || body.messages.length === 0) {
+      res.status(400).json({ error: 'At least one chat message is required.' });
+      return;
+    }
+
+    const ai = createGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'GEMINI_API_KEY is not configured on the server. Add it in Settings > Secrets to enable AI responses.',
+      });
+      return;
+    }
+
+    const trimmedHistory = (body.messages as IncomingMessage[]).slice(-MAX_MESSAGES);
+    const contents: Content[] = [];
+
+    for (const item of trimmedHistory) {
+      if (!item || typeof item !== 'object') continue;
+      const role = item.role === 'model' ? 'model' : item.role === 'user' ? 'user' : null;
+      if (!role) continue;
+      const parts = buildContentParts(item);
+      if (parts.length > 0) {
+        contents.push({ role, parts });
+      }
+    }
+
+    if (contents.length === 0) {
+      res.status(400).json({ error: 'Message content cannot be empty.' });
+      return;
+    }
+
+    // Ensure SSE headers for real-time streaming response
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const sendEvent = (payload: Record<string, unknown>) => {
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    try {
+      const maxAttempts = 3;
+      let stream: Awaited<ReturnType<typeof ai.models.generateContentStream>> | null = null;
+      let lastError: unknown;
+
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        try {
+          stream = await ai.models.generateContentStream({
+            model: MODEL_NAME,
+            contents,
+            config: {
+              systemInstruction: ASSISTANT_SYSTEM_PROMPTS[assistantId],
+              thinkingConfig: {
+                thinkingLevel: getThinkingLevelForAssistant(assistantId),
+              },
+            },
+          });
+          break;
+        } catch (err) {
+          lastError = err;
+          if (attempt < maxAttempts && isTransientUpstreamError(err)) {
+            await new Promise((resolve) => setTimeout(resolve, attempt * 1000));
+            continue;
+          }
+          throw err;
+        }
+      }
+
+      if (!stream) {
+        throw lastError ?? new Error('Unable to open Gemini stream.');
+      }
+
+      for await (const chunk of stream) {
+        const text = chunk.text;
+        if (text) {
+          sendEvent({ text });
+        }
+      }
+
+      sendEvent({ done: true });
+      res.end();
+    } catch (err) {
+      const formatted = formatGeminiError(err);
+      sendEvent({ error: formatted.message, status: formatted.status });
+      res.end();
+    }
+  });
+
+  const isProd = process.env.NODE_ENV === 'production';
+  const distDir = path.resolve(__dirname, 'dist');
+
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else if (fs.existsSync(distDir)) {
+    app.use(express.static(distDir));
+    app.get('/{*path}', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  const port = Number(process.env.PORT) || 3000;
+  app.listen(port, '0.0.0.0', () => {
+    console.log(`ZL AI server listening on http://0.0.0.0:${port}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start ZL AI server:', err);
+  process.exit(1);
+});
