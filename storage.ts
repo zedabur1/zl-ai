@@ -1,3 +1,4 @@
+
 import type { ChatSession, FileAttachment } from '../types/assistant';
 
 const SESSIONS_KEY = 'zl_ai_sessions_v1';
@@ -5,27 +6,9 @@ const ACTIVE_SESSION_KEY = 'zl_ai_active_session_v1';
 const TEST_CHECKLIST_KEY = 'zl_ai_test_checklist_v1';
 
 const TEXT_EXTENSIONS = new Set([
-  'txt',
-  'md',
-  'markdown',
-  'csv',
-  'json',
-  'js',
-  'jsx',
-  'ts',
-  'tsx',
-  'py',
-  'html',
-  'htm',
-  'css',
-  'scss',
-  'xml',
-  'yaml',
-  'yml',
-  'sql',
-  'sh',
-  'env',
-  'log',
+  'txt', 'md', 'markdown', 'csv', 'json', 'js', 'jsx',
+  'ts', 'tsx', 'py', 'html', 'htm', 'css', 'scss',
+  'xml', 'yaml', 'yml', 'sql', 'sh', 'env', 'log',
 ]);
 
 const BINARY_MIME_TYPES = new Set([
@@ -40,8 +23,10 @@ export function loadSessions(): ChatSession[] {
   try {
     const raw = localStorage.getItem(SESSIONS_KEY);
     if (!raw) return [];
+
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
+
     return parsed as ChatSession[];
   } catch {
     return [];
@@ -50,7 +35,8 @@ export function loadSessions(): ChatSession[] {
 
 export function saveSessions(sessions: ChatSession[]): void {
   try {
-    // Strip heavy base64 payloads before saving to localStorage to prevent quota errors on mobile
+    // Save lightweight attachment metadata only.
+    // Do not save Base64 data or data URLs in localStorage.
     const compact = sessions.slice(0, 60).map((session) => ({
       ...session,
       messages: session.messages.map((msg) => ({
@@ -60,13 +46,16 @@ export function saveSessions(sessions: ChatSession[]): void {
           name: att.name,
           mimeType: att.mimeType,
           size: att.size,
-          textContent: att.textContent ? att.textContent.slice(0, 4000) : undefined,
+          textContent: att.textContent
+            ? att.textContent.slice(0, 4000)
+            : undefined,
         })),
       })),
     }));
+
     localStorage.setItem(SESSIONS_KEY, JSON.stringify(compact));
   } catch {
-    // Ignore storage quota errors gracefully
+    // Ignore storage quota errors gracefully.
   }
 }
 
@@ -86,7 +75,7 @@ export function saveActiveSessionId(id: string | null): void {
       localStorage.removeItem(ACTIVE_SESSION_KEY);
     }
   } catch {
-    // Ignore storage errors
+    // Ignore storage errors.
   }
 }
 
@@ -94,8 +83,12 @@ export function loadTestChecklist(): Record<string, boolean> {
   try {
     const raw = localStorage.getItem(TEST_CHECKLIST_KEY);
     if (!raw) return {};
+
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, boolean>) : {};
+
+    return parsed && typeof parsed === 'object'
+      ? (parsed as Record<string, boolean>)
+      : {};
   } catch {
     return {};
   }
@@ -105,23 +98,30 @@ export function saveTestChecklist(state: Record<string, boolean>): void {
   try {
     localStorage.setItem(TEST_CHECKLIST_KEY, JSON.stringify(state));
   } catch {
-    // Ignore storage errors
+    // Ignore storage errors.
   }
 }
 
 export function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export async function readFileAsAttachment(file: File): Promise<FileAttachment> {
+export async function readFileAsAttachment(
+  file: File
+): Promise<FileAttachment> {
   const maxBytes = 6 * 1024 * 1024;
+
   if (file.size > maxBytes) {
     throw new Error(`"${file.name}" exceeds the 6 MB upload limit.`);
   }
 
   const ext = file.name.split('.').pop()?.toLowerCase() || '';
+
   const isTextLike =
     file.type.startsWith('text/') ||
     file.type === 'application/json' ||
@@ -130,6 +130,7 @@ export async function readFileAsAttachment(file: File): Promise<FileAttachment> 
 
   if (isTextLike) {
     const textContent = await file.text();
+
     return {
       id: crypto.randomUUID(),
       name: file.name,
@@ -139,7 +140,9 @@ export async function readFileAsAttachment(file: File): Promise<FileAttachment> 
     };
   }
 
-  const normalizedMime = file.type || (ext === 'pdf' ? 'application/pdf' : '');
+  const normalizedMime =
+    file.type || (ext === 'pdf' ? 'application/pdf' : '');
+
   if (!BINARY_MIME_TYPES.has(normalizedMime)) {
     throw new Error(
       `Unsupported file type for "${file.name}". Supported: PNG, JPG, WEBP, GIF, PDF, TXT, MD, CSV, JSON, and code files.`
@@ -148,12 +151,22 @@ export async function readFileAsAttachment(file: File): Promise<FileAttachment> 
 
   const base64Data = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
+
     reader.onload = () => {
-      const result = typeof reader.result === 'string' ? reader.result : '';
+      const result =
+        typeof reader.result === 'string' ? reader.result : '';
+
       const commaIdx = result.indexOf(',');
-      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+
+      resolve(
+        commaIdx >= 0 ? result.slice(commaIdx + 1) : result
+      );
     };
-    reader.onerror = () => reject(new Error(`Failed to read "${file.name}".`));
+
+    reader.onerror = () => {
+      reject(new Error(`Failed to read "${file.name}".`));
+    };
+
     reader.readAsDataURL(file);
   });
 
