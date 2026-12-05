@@ -61,10 +61,10 @@ export function ChatView({
 
   const assistant = ASSISTANT_MAP[session.assistantId];
 
-  // Clear unsent content when switching to another chat session.
+  // Keep unsent attachments when switching chats.
+  // Sent attachments are already saved inside their original messages.
   useEffect(() => {
     setInput('');
-    setAttachments([]);
     setUploadError(null);
     setCopiedId(null);
 
