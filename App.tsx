@@ -1,4 +1,3 @@
-
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
@@ -12,7 +11,6 @@ import { AssistantIcon } from './components/AssistantIcon';
 import { ChatView } from './components/ChatView';
 import { DashboardView } from './components/DashboardView';
 import { HistoryView } from './components/HistoryView';
-import { TestGuideView } from './components/TestGuideView';
 import { ASSISTANTS, ASSISTANT_MAP } from './data/assistants';
 import type {
   AssistantId,
@@ -27,6 +25,30 @@ import {
   saveActiveSessionId,
   saveSessions,
 } from './utils/storage';
+
+function TestGuideView({
+  onLaunchSampleTest,
+}: {
+  onLaunchSampleTest: (assistantId: AssistantId, prompt: string) => void;
+}) {
+  return (
+    <div className="p-5 pb-24 max-w-2xl mx-auto space-y-4">
+      <h1 className="text-lg font-semibold text-white">Test Guide</h1>
+      <p className="text-sm text-slate-400">
+        Quick test prompts to verify your ZL AI assistants.
+      </p>
+      <button
+        type="button"
+        onClick={() =>
+          onLaunchSampleTest('ai-chat', 'Hello! Give me a quick summary of what you can do.')
+        }
+        className="px-4 py-2.5 rounded-xl bg-teal-500 hover:bg-teal-400 text-slate-950 text-sm font-semibold transition-colors"
+      >
+        Run Sample AI Chat Test
+      </button>
+    </div>
+  );
+}
 
 function createEmptySession(assistantId: AssistantId): ChatSession {
   const now = Date.now();
