@@ -1,3 +1,4 @@
+
 import { useState, type ReactNode } from 'react';
 import { Check, Code2, Copy, Eye, Monitor, Smartphone } from 'lucide-react';
 import type { AssistantId } from '../types/assistant';
@@ -8,19 +9,102 @@ interface MessageRendererProps {
   onToggleTask?: (lineIndex: number) => void;
 }
 
+const SAFE_SVG_TAGS = new Set([
+  'svg', 'g', 'path', 'rect', 'circle', 'ellipse',
+  'line', 'polyline', 'polygon', 'text', 'tspan',
+  'defs', 'linearGradient', 'radialGradient', 'stop',
+  'clipPath', 'mask', 'title', 'desc',
+]);
+
+const SAFE_SVG_ATTRIBUTES = new Set([
+  'xmlns', 'xmlns:xlink', 'viewBox', 'width', 'height',
+  'x', 'y', 'x1', 'y1', 'x2', 'y2',
+  'cx', 'cy', 'r', 'rx', 'ry', 'd', 'points',
+  'fill', 'fill-rule', 'fill-opacity',
+  'stroke', 'stroke-width', 'stroke-linecap',
+  'stroke-linejoin', 'stroke-dasharray',
+  'stroke-dashoffset', 'stroke-opacity',
+  'opacity', 'transform', 'preserveAspectRatio',
+  'offset', 'stop-color', 'stop-opacity',
+  'gradientUnits', 'gradientTransform',
+  'spreadMethod', 'clipPathUnits',
+  'maskUnits', 'maskContentUnits',
+  'id', 'font-family', 'font-size',
+  'font-weight', 'text-anchor',
+  'dominant-baseline', 'letter-spacing',
+  'href', 'xlink:href',
+]);
+
 function sanitizeSvgForDataUrl(svgRaw: string): string {
-  // Strip script tags and inline event handlers before encoding as an image data URL
-  const cleaned = svgRaw
-    .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '')
-    .replace(/\son\w+="[^"]*"/gi, '')
-    .replace(/\son\w+='[^']*'/gi, '');
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(cleaned)}`;
+  const safeFallback =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 100"></svg>';
+
+  try {
+    if (!svgRaw || svgRaw.length > 500000) {
+      return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(safeFallback)}`;
+    }
+
+    const parser = new DOMParser();
+    const document = parser.parseFromString(svgRaw, 'image/svg+xml');
+
+    if (
+      document.querySelector('parsererror') ||
+      document.doctype ||
+      document.documentElement.localName !== 'svg'
+    ) {
+      return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(safeFallback)}`;
+    }
+
+    const root = document.documentElement;
+
+    const cleanNode = (node: Element) => {
+      for (const child of Array.from(node.children)) {
+        if (!SAFE_SVG_TAGS.has(child.localName)) {
+          child.remove();
+          continue;
+        }
+        cleanNode(child);
+      }
+
+      for (const attribute of Array.from(node.attributes)) {
+        const name = attribute.name;
+        const value = attribute.value.trim();
+
+        if (!SAFE_SVG_ATTRIBUTES.has(name)) {
+          node.removeAttribute(name);
+          continue;
+        }
+
+        if (
+          name === 'href' ||
+          name === 'xlink:href'
+        ) {
+          if (!value.startsWith('#')) {
+            node.removeAttribute(name);
+          }
+          continue;
+        }
+
+        if (/url\s*\(/i.test(value) && !/^url\(\s*#[\w-]+\s*\)$/i.test(value)) {
+          node.removeAttribute(name);
+        }
+      }
+    };
+
+    cleanNode(root);
+
+    const cleaned = new XMLSerializer().serializeToString(root);
+
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(cleaned)}`;
+  } catch {
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(safeFallback)}`;
+  }
 }
 
 function renderInlineFormatting(text: string): ReactNode[] {
-  // Parse inline code, bold, italic, and safe http/https links without raw HTML injection
   const tokens: ReactNode[] = [];
   const regex = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\(https?:\/\/[^)\s]+\))/g;
+
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let keyCounter = 0;
@@ -29,7 +113,9 @@ function renderInlineFormatting(text: string): ReactNode[] {
     if (match.index > lastIndex) {
       tokens.push(text.slice(lastIndex, match.index));
     }
+
     const token = match[0];
+
     if (token.startsWith('`') && token.endsWith('`')) {
       tokens.push(
         <code
@@ -53,6 +139,7 @@ function renderInlineFormatting(text: string): ReactNode[] {
       );
     } else if (token.startsWith('[')) {
       const linkMatch = /^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/.exec(token);
+
       if (linkMatch) {
         tokens.push(
           <a
@@ -60,6 +147,7 @@ function renderInlineFormatting(text: string): ReactNode[] {
             href={linkMatch[2]}
             target="_blank"
             rel="noopener noreferrer"
+            referrerPolicy="no-referrer"
             className="text-teal-400 underline underline-offset-4 hover:text-teal-300 break-all"
           >
             {linkMatch[1]}
@@ -69,6 +157,7 @@ function renderInlineFormatting(text: string): ReactNode[] {
         tokens.push(token);
       }
     }
+
     lastIndex = match.index + token.length;
   }
 
@@ -88,25 +177,35 @@ interface CodeBlockCardProps {
 function CodeBlockCard({ language, code, assistantId }: CodeBlockCardProps) {
   const [copied, setCopied] = useState(false);
   const normalizedLang = language.toLowerCase().trim();
+
   const isHtmlPreviewable =
     (normalizedLang === 'html' || normalizedLang === 'htm') &&
-    (assistantId === 'website-builder' || code.includes('<html') || code.includes('<div') || code.includes('<section'));
+    (
+      assistantId === 'website-builder' ||
+      code.includes('<html') ||
+      code.includes('<div') ||
+      code.includes('<section')
+    );
+
   const isSvgPreviewable =
-    (normalizedLang === 'svg' || (normalizedLang === 'xml' && code.includes('<svg'))) &&
+    (normalizedLang === 'svg' ||
+      (normalizedLang === 'xml' && code.includes('<svg'))) &&
     code.includes('<svg');
 
   const [tab, setTab] = useState<'code' | 'preview'>(
     isHtmlPreviewable || isSvgPreviewable ? 'preview' : 'code'
   );
-  const [previewDevice, setPreviewDevice] = useState<'mobile' | 'desktop'>('mobile');
+
+  const [previewDevice, setPreviewDevice] =
+    useState<'mobile' | 'desktop'>('mobile');
 
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(code);
       setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      window.setTimeout(() => setCopied(false), 1800);
     } catch {
-      // Clipboard blocked
+      // Clipboard access may be unavailable.
     }
   };
 
@@ -116,6 +215,7 @@ function CodeBlockCard({ language, code, assistantId }: CodeBlockCardProps) {
         <span className="font-mono text-xs text-slate-400 truncate">
           {language || 'code'}
         </span>
+
         <div className="flex items-center gap-1.5 shrink-0">
           {(isHtmlPreviewable || isSvgPreviewable) && (
             <div className="flex items-center bg-[#0A0D12] rounded-lg p-0.5 border border-white/[0.07]">
@@ -131,6 +231,7 @@ function CodeBlockCard({ language, code, assistantId }: CodeBlockCardProps) {
                 <Eye className="w-3.5 h-3.5" aria-hidden="true" />
                 Preview
               </button>
+
               <button
                 type="button"
                 onClick={() => setTab('code')}
@@ -169,7 +270,10 @@ function CodeBlockCard({ language, code, assistantId }: CodeBlockCardProps) {
       {tab === 'preview' && isHtmlPreviewable ? (
         <div className="bg-[#07090D] p-3">
           <div className="flex items-center justify-between gap-2 mb-2.5">
-            <span className="text-xs text-slate-400">Sandboxed Live Preview</span>
+            <span className="text-xs text-slate-400">
+              Sandboxed Live Preview
+            </span>
+
             <div className="flex items-center gap-1 bg-[#11161F] p-0.5 rounded-lg border border-white/[0.07]">
               <button
                 type="button"
@@ -184,6 +288,7 @@ function CodeBlockCard({ language, code, assistantId }: CodeBlockCardProps) {
                 <Smartphone className="w-3.5 h-3.5" aria-hidden="true" />
                 Mobile
               </button>
+
               <button
                 type="button"
                 onClick={() => setPreviewDevice('desktop')}
@@ -199,13 +304,18 @@ function CodeBlockCard({ language, code, assistantId }: CodeBlockCardProps) {
               </button>
             </div>
           </div>
+
           <div className="flex justify-center overflow-x-auto">
             <iframe
               title="Website Builder Live Preview"
               sandbox="allow-scripts"
+              referrerPolicy="no-referrer"
+              loading="lazy"
               srcDoc={code}
               className={`bg-white rounded-lg border border-white/10 transition-all h-[380px] ${
-                previewDevice === 'mobile' ? 'w-full max-w-[375px]' : 'w-full'
+                previewDevice === 'mobile'
+                  ? 'w-full max-w-[375px]'
+                  : 'w-full'
               }`}
             />
           </div>
@@ -227,9 +337,14 @@ function CodeBlockCard({ language, code, assistantId }: CodeBlockCardProps) {
   );
 }
 
-export function MessageRenderer({ content, assistantId, onToggleTask }: MessageRendererProps) {
+export function MessageRenderer({
+  content,
+  assistantId,
+  onToggleTask
+}: MessageRendererProps) {
   const lines = content.split('\n');
   const blocks: ReactNode[] = [];
+
   let i = 0;
   let blockKey = 0;
 
@@ -240,12 +355,19 @@ export function MessageRenderer({ content, assistantId, onToggleTask }: MessageR
     if (line.trimStart().startsWith('```')) {
       const lang = line.trimStart().slice(3).trim();
       const codeLines: string[] = [];
+
       i++;
-      while (i < lines.length && !lines[i].trimStart().startsWith('```')) {
+
+      while (
+        i < lines.length &&
+        !lines[i].trimStart().startsWith('```')
+      ) {
         codeLines.push(lines[i]);
         i++;
       }
+
       if (i < lines.length) i++;
+
       blocks.push(
         <CodeBlockCard
           key={`code-${blockKey++}`}
@@ -254,16 +376,23 @@ export function MessageRenderer({ content, assistantId, onToggleTask }: MessageR
           assistantId={assistantId}
         />
       );
+
       continue;
     }
 
     // Markdown table
-    if (line.trim().startsWith('|') && i + 1 < lines.length && lines[i + 1].includes('---')) {
+    if (
+      line.trim().startsWith('|') &&
+      i + 1 < lines.length &&
+      lines[i + 1].includes('---')
+    ) {
       const tableLines: string[] = [];
+
       while (i < lines.length && lines[i].trim().startsWith('|')) {
         tableLines.push(lines[i]);
         i++;
       }
+
       const parseRow = (row: string) =>
         row
           .trim()
@@ -276,22 +405,32 @@ export function MessageRenderer({ content, assistantId, onToggleTask }: MessageR
       const bodyRows = tableLines.slice(2).map(parseRow);
 
       blocks.push(
-        <div key={`tbl-${blockKey++}`} className="my-3 overflow-x-auto rounded-xl border border-white/[0.08]">
+        <div
+          key={`tbl-${blockKey++}`}
+          className="my-3 overflow-x-auto rounded-xl border border-white/[0.08]"
+        >
           <table className="w-full text-left border-collapse text-sm">
             <thead>
               <tr className="bg-[#121822] border-b border-white/[0.08]">
                 {headers.map((h, idx) => (
-                  <th key={idx} className="px-3 py-2.5 font-semibold text-slate-200 whitespace-nowrap">
+                  <th
+                    key={idx}
+                    className="px-3 py-2.5 font-semibold text-slate-200 whitespace-nowrap"
+                  >
                     {renderInlineFormatting(h)}
                   </th>
                 ))}
               </tr>
             </thead>
+
             <tbody className="divide-y divide-white/[0.06]">
               {bodyRows.map((row, rIdx) => (
                 <tr key={rIdx} className="hover:bg-white/[0.02]">
                   {row.map((cell, cIdx) => (
-                    <td key={cIdx} className="px-3 py-2 text-slate-300 align-top">
+                    <td
+                      key={cIdx}
+                      className="px-3 py-2 text-slate-300 align-top"
+                    >
                       {renderInlineFormatting(cell)}
                     </td>
                   ))}
@@ -301,59 +440,86 @@ export function MessageRenderer({ content, assistantId, onToggleTask }: MessageR
           </table>
         </div>
       );
+
       continue;
     }
 
     // Headings
     const headingMatch = /^(#{1,3})\s+(.+)$/.exec(line);
+
     if (headingMatch) {
       const level = headingMatch[1].length;
-      const text = headingMatch[2];
+      const headingText = headingMatch[2];
+
       if (level === 1) {
         blocks.push(
-          <h2 key={`h1-${blockKey++}`} className="font-display text-lg font-semibold text-white mt-4 mb-2">
-            {renderInlineFormatting(text)}
+          <h2
+            key={`h1-${blockKey++}`}
+            className="font-display text-lg font-semibold text-white mt-4 mb-2"
+          >
+            {renderInlineFormatting(headingText)}
           </h2>
         );
       } else if (level === 2) {
         blocks.push(
-          <h3 key={`h2-${blockKey++}`} className="font-display text-base font-semibold text-white mt-3.5 mb-1.5">
-            {renderInlineFormatting(text)}
+          <h3
+            key={`h2-${blockKey++}`}
+            className="font-display text-base font-semibold text-white mt-3.5 mb-1.5"
+          >
+            {renderInlineFormatting(headingText)}
           </h3>
         );
       } else {
         blocks.push(
-          <h4 key={`h3-${blockKey++}`} className="text-sm font-semibold text-teal-300 mt-3 mb-1">
-            {renderInlineFormatting(text)}
+          <h4
+            key={`h3-${blockKey++}`}
+            className="text-sm font-semibold text-teal-300 mt-3 mb-1"
+          >
+            {renderInlineFormatting(headingText)}
           </h4>
         );
       }
+
       i++;
       continue;
     }
 
-    // Interactive Task Checkbox items (- [ ] or - [x])
+    // Interactive task checkboxes
     const taskMatch = /^[-*]\s+\[([ xX])\]\s+(.+)$/.exec(line.trim());
+
     if (taskMatch) {
-      const taskGroup: Array<{ lineIdx: number; checked: boolean; text: string }> = [];
+      const taskGroup: Array<{
+        lineIdx: number;
+        checked: boolean;
+        text: string;
+      }> = [];
+
       while (i < lines.length) {
         const m = /^[-*]\s+\[([ xX])\]\s+(.+)$/.exec(lines[i].trim());
+
         if (!m) break;
+
         taskGroup.push({
           lineIdx: i,
           checked: m[1].toLowerCase() === 'x',
           text: m[2],
         });
+
         i++;
       }
+
       blocks.push(
-        <div key={`tasks-${blockKey++}`} className="my-2.5 divide-y divide-white/[0.06] rounded-xl border border-white/[0.08] bg-[#10151E]">
+        <div
+          key={`tasks-${blockKey++}`}
+          className="my-2.5 divide-y divide-white/[0.06] rounded-xl border border-white/[0.08] bg-[#10151E]"
+        >
           {taskGroup.map((task) => (
             <button
               key={task.lineIdx}
               type="button"
+              disabled={!onToggleTask}
               onClick={() => onToggleTask?.(task.lineIdx)}
-              className="w-full min-h-[44px] px-3.5 py-2.5 flex items-start gap-3 text-left hover:bg-white/[0.03] transition-colors"
+              className="w-full min-h-[44px] px-3.5 py-2.5 flex items-start gap-3 text-left hover:bg-white/[0.03] transition-colors disabled:cursor-default"
             >
               <span
                 className={`mt-0.5 w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
@@ -362,11 +528,19 @@ export function MessageRenderer({ content, assistantId, onToggleTask }: MessageR
                     : 'border-slate-600 bg-transparent'
                 }`}
               >
-                {task.checked && <Check className="w-3.5 h-3.5 stroke-[2.5]" aria-hidden="true" />}
+                {task.checked && (
+                  <Check
+                    className="w-3.5 h-3.5 stroke-[2.5]"
+                    aria-hidden="true"
+                  />
+                )}
               </span>
+
               <span
                 className={`text-[15px] leading-relaxed ${
-                  task.checked ? 'line-through text-slate-500' : 'text-slate-200'
+                  task.checked
+                    ? 'line-through text-slate-500'
+                    : 'text-slate-200'
                 }`}
               >
                 {renderInlineFormatting(task.text)}
@@ -375,50 +549,79 @@ export function MessageRenderer({ content, assistantId, onToggleTask }: MessageR
           ))}
         </div>
       );
+
       continue;
     }
 
     // Unordered list
     if (/^[-*]\s+/.test(line.trim())) {
       const items: string[] = [];
-      while (i < lines.length && /^[-*]\s+/.test(lines[i].trim()) && !/^[-*]\s+\[[ xX]\]/.test(lines[i].trim())) {
+
+      while (
+        i < lines.length &&
+        /^[-*]\s+/.test(lines[i].trim()) &&
+        !/^[-*]\s+\[[ xX]\]/.test(lines[i].trim())
+      ) {
         items.push(lines[i].trim().replace(/^[-*]\s+/, ''));
         i++;
       }
+
       blocks.push(
-        <ul key={`ul-${blockKey++}`} className="my-2 space-y-1.5 pl-4 list-disc marker:text-teal-400">
+        <ul
+          key={`ul-${blockKey++}`}
+          className="my-2 space-y-1.5 pl-4 list-disc marker:text-teal-400"
+        >
           {items.map((item, idx) => (
-            <li key={idx} className="text-[15px] leading-relaxed text-slate-200">
+            <li
+              key={idx}
+              className="text-[15px] leading-relaxed text-slate-200"
+            >
               {renderInlineFormatting(item)}
             </li>
           ))}
         </ul>
       );
+
       continue;
     }
 
     // Ordered list
     if (/^\d+\.\s+/.test(line.trim())) {
       const items: string[] = [];
+
       while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
         items.push(lines[i].trim().replace(/^\d+\.\s+/, ''));
         i++;
       }
+
       blocks.push(
-        <ol key={`ol-${blockKey++}`} className="my-2 space-y-1.5 pl-5 list-decimal marker:text-teal-400 marker:font-mono marker:text-xs">
+        <ol
+          key={`ol-${blockKey++}`}
+          className="my-2 space-y-1.5 pl-5 list-decimal marker:text-teal-400 marker:font-mono marker:text-xs"
+        >
           {items.map((item, idx) => (
-            <li key={idx} className="text-[15px] leading-relaxed text-slate-200">
+            <li
+              key={idx}
+              className="text-[15px] leading-relaxed text-slate-200"
+            >
               {renderInlineFormatting(item)}
             </li>
           ))}
         </ol>
       );
+
       continue;
     }
 
     // Horizontal rule
     if (/^---+$/.test(line.trim())) {
-      blocks.push(<hr key={`hr-${blockKey++}`} className="my-3 border-white/[0.08]" />);
+      blocks.push(
+        <hr
+          key={`hr-${blockKey++}`}
+          className="my-3 border-white/[0.08]"
+        />
+      );
+
       i++;
       continue;
     }
@@ -429,8 +632,9 @@ export function MessageRenderer({ content, assistantId, onToggleTask }: MessageR
       continue;
     }
 
-    // Standard paragraph (coalesce consecutive plain lines)
+    // Standard paragraph
     const paraLines: string[] = [];
+
     while (
       i < lines.length &&
       lines[i].trim() !== '' &&
@@ -438,14 +642,21 @@ export function MessageRenderer({ content, assistantId, onToggleTask }: MessageR
       !/^(#{1,3})\s+/.test(lines[i]) &&
       !/^[-*]\s+/.test(lines[i].trim()) &&
       !/^\d+\.\s+/.test(lines[i].trim()) &&
-      !(lines[i].trim().startsWith('|') && i + 1 < lines.length && lines[i + 1].includes('---'))
+      !(
+        lines[i].trim().startsWith('|') &&
+        i + 1 < lines.length &&
+        lines[i + 1].includes('---')
+      )
     ) {
       paraLines.push(lines[i]);
       i++;
     }
 
     blocks.push(
-      <p key={`p-${blockKey++}`} className="text-[15px] leading-[1.65] text-slate-200 my-2 first:mt-0 last:mb-0">
+      <p
+        key={`p-${blockKey++}`}
+        className="text-[15px] leading-[1.65] text-slate-200 my-2 first:mt-0 last:mb-0"
+      >
         {renderInlineFormatting(paraLines.join(' '))}
       </p>
     );
