@@ -1,20 +1,67 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
 
-# Run and deploy your AI Studio app
+# ZL AI
 
-This contains everything you need to run your app locally.
+**ZL AI** is an AI-powered assistant platform designed to help users with chatting, coding, website building, graphic design, video editing, writing, Telegram guidance, task planning, and file assistance.
 
-View your app in AI Studio: https://ai.studio/apps/c5273c9e-b392-4be1-adcb-6fc7e91ea590
+## Features
 
-## Run Locally
+- AI Chat
+- Coding Assistant
+- Website Builder
+- Graphic Design Assistant
+- Video Editing Assistant
+- Writing Assistant
+- Telegram Assistant
+- Task Planner
+- File Helper
 
-**Prerequisites:**  Node.js
+## Requirements
 
+- Node.js
+- Bun
+- Gemini API key
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+## Installation
+
+1. Clone the repository:
+
+   ```bash
+   git clone https://github.com/zedabur1/zl-ai.git
+   cd zl-ai
+   ```
+
+2. Install dependencies:
+
+   ```bash
+   bun install
+   ```
+
+3. Create a `.env.local` file in the project root and add:
+
+   ```env
+   GEMINI_API_KEY=your_api_key_here
+   ```
+
+   Keep your API key private. Never commit it to GitHub.
+
+4. Start the development server:
+
+   ```bash
+   bun run dev
+   ```
+
+## Build
+
+```bash
+bun run build
+```
+
+## Important
+
+- Keep your API key private.
+- Do not upload `.env.local` to GitHub.
+- AI responses depend on the configured Gemini API and its usage limits.
+
+## Repository
+
+https://github.com/zedabur1/zl-ai
