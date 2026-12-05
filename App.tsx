@@ -6,53 +6,67 @@ import {
   LayoutGrid,
   MessageSquare,
   Plus,
+  Send,
+  Square,
+  Trash2,
 } from 'lucide-react';
-import { AssistantIcon } from './components/AssistantIcon';
-import { ChatView } from './components/ChatView';
-import { DashboardView } from './components/DashboardView';
-import { HistoryView } from './components/HistoryView';
-import { ASSISTANTS, ASSISTANT_MAP } from './data/assistants';
-import type {
-  AssistantId,
-  ChatMessage,
-  ChatSession,
-  FileAttachment,
-  MobileTab,
-} from './types/assistant';
-import {
-  loadActiveSessionId,
-  loadSessions,
-  saveActiveSessionId,
-  saveSessions,
-} from './utils/storage';
 
-function TestGuideView({
-  onLaunchSampleTest,
-}: {
-  onLaunchSampleTest: (assistantId: AssistantId, prompt: string) => void;
-}) {
-  return (
-    <div className="p-5 pb-24 max-w-2xl mx-auto space-y-4">
-      <h1 className="text-lg font-semibold text-white">Test Guide</h1>
-      <p className="text-sm text-slate-400">
-        Quick test prompts to verify your ZL AI assistants.
-      </p>
-      <button
-        type="button"
-        onClick={() =>
-          onLaunchSampleTest('ai-chat', 'Hello! Give me a quick summary of what you can do.')
-        }
-        className="px-4 py-2.5 rounded-xl bg-teal-500 hover:bg-teal-400 text-slate-950 text-sm font-semibold transition-colors"
-      >
-        Run Sample AI Chat Test
-      </button>
-    </div>
-  );
+type AssistantId = 'ai-chat' | 'coder' | 'designer' | 'writer';
+type MobileTab = 'dashboard' | 'chat' | 'history' | 'guide';
+
+interface ChatMessage {
+  id: string;
+  role: 'user' | 'model';
+  text: string;
+  timestamp: number;
+}
+
+interface ChatSession {
+  id: string;
+  assistantId: AssistantId;
+  title: string;
+  messages: ChatMessage[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+const ASSISTANTS: { id: AssistantId; name: string; desc: string }[] = [
+  { id: 'ai-chat', name: 'AI Chat', desc: 'General questions, ideas & daily help' },
+  { id: 'coder', name: 'Code Studio', desc: 'Debugging, web & mobile code' },
+  { id: 'designer', name: 'Design & Brand', desc: 'Layouts, UI ideas & visual direction' },
+  { id: 'writer', name: 'Writing Studio', desc: 'Essays, scripts, lyrics & drafting' },
+];
+
+const ASSISTANT_MAP: Record<AssistantId, { name: string; desc: string }> = {
+  'ai-chat': ASSISTANTS[0],
+  coder: ASSISTANTS[1],
+  designer: ASSISTANTS[2],
+  writer: ASSISTANTS[3],
+};
+
+const STORAGE_KEY = 'zl_ai_sessions_v1';
+
+function loadSessions(): ChatSession[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveSessions(sessions: ChatSession[]) {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(sessions));
+  } catch {
+    // ignore storage errors
+  }
 }
 
 function createEmptySession(assistantId: AssistantId): ChatSession {
   const now = Date.now();
-
   return {
     id: crypto.randomUUID(),
     assistantId,
@@ -63,85 +77,40 @@ function createEmptySession(assistantId: AssistantId): ChatSession {
   };
 }
 
-function deriveSessionTitle(
-  text: string,
-  attachments: FileAttachment[],
-  fallback: string
-): string {
-  const cleaned = text.replace(/\s+/g, ' ').trim();
-
-  if (cleaned.length > 0) {
-    return cleaned.length > 52
-      ? `${cleaned.slice(0, 52)}...`
-      : cleaned;
-  }
-
-  if (attachments.length > 0) {
-    return `Analyze ${attachments[0].name}`;
-  }
-
-  return fallback;
-}
-
 export default function App() {
   const [sessions, setSessions] = useState<ChatSession[]>(() => loadSessions());
-  const [activeSessionId, setActiveSessionId] = useState<string | null>(
-    () => loadActiveSessionId()
-  );
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<MobileTab>('dashboard');
+  const [inputText, setInputText] = useState('');
   const [isStreaming, setIsStreaming] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-
   const abortControllerRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     saveSessions(sessions);
   }, [sessions]);
 
-  useEffect(() => {
-    saveActiveSessionId(activeSessionId);
-  }, [activeSessionId]);
-
-  const activeSession = useMemo(() => {
-    if (!activeSessionId) return null;
-
-    return sessions.find((session) => session.id === activeSessionId) ?? null;
-  }, [sessions, activeSessionId]);
-
-  const cancelCurrentStream = () => {
-    const controller = abortControllerRef.current;
-
-    if (controller) {
-      abortControllerRef.current = null;
-      controller.abort();
-    }
-
-    setIsStreaming(false);
-  };
+  const activeSession = useMemo(
+    () => sessions.find((s) => s.id === activeSessionId) ?? null,
+    [sessions, activeSessionId]
+  );
 
   const ensureOrCreateSession = (assistantId: AssistantId): ChatSession => {
     const existingEmpty = sessions.find(
-      (session) =>
-        session.assistantId === assistantId &&
-        session.messages.length === 0
+      (s) => s.assistantId === assistantId && s.messages.length === 0
     );
-
     if (existingEmpty) {
       setActiveSessionId(existingEmpty.id);
       return existingEmpty;
     }
-
     const created = createEmptySession(assistantId);
-
-    setSessions((previous) => [created, ...previous]);
+    setSessions((prev) => [created, ...prev]);
     setActiveSessionId(created.id);
-
     return created;
   };
 
   const handleSelectAssistant = (assistantId: AssistantId) => {
     if (isStreaming) return;
-
     setErrorMessage(null);
     ensureOrCreateSession(assistantId);
     setActiveTab('chat');
@@ -149,810 +118,365 @@ export default function App() {
 
   const handleOpenSession = (sessionId: string) => {
     if (isStreaming) return;
-
     setErrorMessage(null);
     setActiveSessionId(sessionId);
     setActiveTab('chat');
   };
 
-  const handleNewChat = (
-    assistantId: AssistantId = activeSession?.assistantId ?? 'ai-chat'
-  ) => {
-    cancelCurrentStream();
+  const handleNewChat = (assistantId: AssistantId = activeSession?.assistantId ?? 'ai-chat') => {
+    abortControllerRef.current?.abort();
+    setIsStreaming(false);
     setErrorMessage(null);
-
     const created = createEmptySession(assistantId);
-
-    setSessions((previous) => [created, ...previous]);
+    setSessions((prev) => [created, ...prev]);
     setActiveSessionId(created.id);
     setActiveTab('chat');
   };
 
-  const handleSwitchAssistantInChat = (nextId: AssistantId) => {
-    if (isStreaming) return;
-
-    setErrorMessage(null);
-
-    if (activeSession && activeSession.messages.length === 0) {
-      setSessions((previous) =>
-        previous.map((session) =>
-          session.id === activeSession.id
-            ? {
-                ...session,
-                assistantId: nextId,
-                title: `${ASSISTANT_MAP[nextId].name} Session`,
-              }
-            : session
-        )
-      );
-    } else {
-      ensureOrCreateSession(nextId);
-    }
-  };
-
-  const streamGeminiResponse = async (
-    sessionId: string,
-    assistantId: AssistantId,
-    historyForRequest: ChatMessage[],
-    modelMessageId: string
-  ) => {
-    abortControllerRef.current?.abort();
-
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-
-    setIsStreaming(true);
-    setErrorMessage(null);
-
-    const processEvent = (rawEvent: string) => {
-      const lines = rawEvent.split(/\r?\n/);
-
-      for (const line of lines) {
-        if (!line.startsWith('data:')) continue;
-
-        const jsonString = line.slice(5).trim();
-        if (!jsonString) continue;
-
-        let parsed: {
-          text?: string;
-          error?: string;
-          done?: boolean;
-        };
-
-        try {
-          parsed = JSON.parse(jsonString);
-        } catch {
-          continue;
-        }
-
-        if (parsed.error) {
-          throw new Error(parsed.error);
-        }
-
-        if (parsed.text) {
-          const delta = parsed.text;
-
-          setSessions((previous) =>
-            previous.map((session) => {
-              if (session.id !== sessionId) return session;
-
-              return {
-                ...session,
-                updatedAt: Date.now(),
-                messages: session.messages.map((message) =>
-                  message.id === modelMessageId
-                    ? { ...message, text: message.text + delta }
-                    : message
-                ),
-              };
-            })
-          );
-        }
-      }
-    };
-
-    try {
-      const payloadMessages = historyForRequest.map((message) => ({
-        role: message.role,
-        text: message.text,
-        attachments: message.attachments?.map((attachment) => ({
-          name: attachment.name,
-          mimeType: attachment.mimeType,
-          base64Data: attachment.base64Data,
-          textContent: attachment.textContent,
-        })),
-      }));
-
-      const response = await fetch('/api/chat', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          assistantId,
-          messages: payloadMessages,
-        }),
-        signal: controller.signal,
-      });
-
-      if (!response.ok) {
-        let serverError = `Request failed with status ${response.status}.`;
-
-        try {
-          const errorJson = (await response.json()) as {
-            error?: string;
-          };
-
-          if (errorJson.error) {
-            serverError = errorJson.error;
-          }
-        } catch {
-          // The server did not return JSON.
-        }
-
-        throw new Error(serverError);
-      }
-
-      if (!response.body) {
-        throw new Error('Streaming response body was unavailable.');
-      }
-
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-
-      let buffer = '';
-
-      while (true) {
-        const { done, value } = await reader.read();
-
-        if (done) break;
-        if (controller.signal.aborted) break;
-
-        buffer += decoder.decode(value, { stream: true });
-
-        const events = buffer.split(/\r?\n\r?\n/);
-        buffer = events.pop() ?? '';
-
-        for (const event of events) {
-          if (controller.signal.aborted) break;
-          processEvent(event);
-        }
-      }
-
-      if (!controller.signal.aborted) {
-        buffer += decoder.decode();
-
-        if (buffer.trim()) {
-          processEvent(buffer);
-        }
-      }
-    } catch (error) {
-      const isAbort =
-        error instanceof Error &&
-        (error.name === 'AbortError' || controller.signal.aborted);
-
-      if (!isAbort && abortControllerRef.current === controller) {
-        const message =
-          error instanceof Error
-            ? error.message
-            : 'Unable to reach the AI service.';
-
-        setErrorMessage(message);
-
-        setSessions((previous) =>
-          previous.map((session) => {
-            if (session.id !== sessionId) return session;
-
-            return {
-              ...session,
-              messages: session.messages.filter(
-                (message) =>
-                  !(
-                    message.id === modelMessageId &&
-                    message.text.trim() === ''
-                  )
-              ),
-            };
-          })
-        );
-      }
-    } finally {
-      if (abortControllerRef.current === controller) {
-        abortControllerRef.current = null;
-        setIsStreaming(false);
-      }
-    }
-  };
-
-  const handleSendMessageInSession = (
-    targetSession: ChatSession,
-    text: string,
-    attachments: FileAttachment[]
-  ) => {
-    if (isStreaming) return;
+  const handleSendMessage = async (targetSession: ChatSession, textToSend: string) => {
+    const trimmed = textToSend.trim();
+    if (!trimmed || isStreaming) return;
 
     const now = Date.now();
-
-    const userMessage: ChatMessage = {
+    const userMsg: ChatMessage = {
       id: crypto.randomUUID(),
       role: 'user',
-      text:
-        text ||
-        (attachments.length > 0 ? 'Analyze attached file(s)' : ''),
+      text: trimmed,
       timestamp: now,
-      attachments: attachments.length > 0 ? attachments : undefined,
     };
-
-    const modelMessage: ChatMessage = {
+    const modelMsg: ChatMessage = {
       id: crypto.randomUUID(),
       role: 'model',
       text: '',
       timestamp: now + 1,
     };
 
-    const isFirstMessage = targetSession.messages.length === 0;
+    const nextTitle =
+      targetSession.messages.length === 0
+        ? trimmed.length > 48
+          ? `${trimmed.slice(0, 48)}...`
+          : trimmed
+        : targetSession.title;
 
-    const nextTitle = isFirstMessage
-      ? deriveSessionTitle(text, attachments, targetSession.title)
-      : targetSession.title;
+    const history = [...targetSession.messages, userMsg];
 
-    const updatedHistory = [
-      ...targetSession.messages,
-      userMessage,
-    ];
-
-    const nextSession: ChatSession = {
-      ...targetSession,
-      title: nextTitle,
-      updatedAt: now,
-      messages: [...updatedHistory, modelMessage],
-    };
-
-    setSessions((previous) => {
-      const exists = previous.some(
-        (session) => session.id === targetSession.id
-      );
-
-      if (!exists) {
-        return [nextSession, ...previous];
-      }
-
-      return previous.map((session) =>
-        session.id === targetSession.id ? nextSession : session
-      );
-    });
-
-    void streamGeminiResponse(
-      targetSession.id,
-      targetSession.assistantId,
-      updatedHistory,
-      modelMessage.id
-    );
-  };
-
-  const handleQuickStartPrompt = (
-    assistantId: AssistantId,
-    prompt: string
-  ) => {
-    if (isStreaming) return;
-
-    setErrorMessage(null);
-
-    const created = createEmptySession(assistantId);
-
-    setActiveSessionId(created.id);
-    setActiveTab('chat');
-
-    handleSendMessageInSession(created, prompt, []);
-  };
-
-  const handleRetryLast = () => {
-    if (!activeSession || isStreaming) return;
-
-    const messages = [...activeSession.messages];
-
-    if (messages.length === 0) return;
-
-    if (messages[messages.length - 1].role === 'model') {
-      messages.pop();
-    }
-
-    if (messages.length === 0) return;
-
-    const modelMessage: ChatMessage = {
-      id: crypto.randomUUID(),
-      role: 'model',
-      text: '',
-      timestamp: Date.now(),
-    };
-
-    setSessions((previous) =>
-      previous.map((session) =>
-        session.id === activeSession.id
-          ? {
-              ...session,
-              updatedAt: Date.now(),
-              messages: [...messages, modelMessage],
-            }
-          : session
+    setSessions((prev) =>
+      prev.map((s) =>
+        s.id === targetSession.id
+          ? { ...s, title: nextTitle, updatedAt: now, messages: [...history, modelMsg] }
+          : s
       )
     );
+    setInputText('');
+    setIsStreaming(true);
+    setErrorMessage(null);
 
-    void streamGeminiResponse(
-      activeSession.id,
-      activeSession.assistantId,
-      messages,
-      modelMessage.id
-    );
-  };
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
 
-  const handleStopStreaming = () => {
-    cancelCurrentStream();
-  };
+    try {
+      const response = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          assistantId: targetSession.assistantId,
+          messages: history.map((m) => ({ role: m.role, text: m.text })),
+        }),
+        signal: controller.signal,
+      });
 
-  const handleToggleTaskInMessage = (
-    messageId: string,
-    lineIndex: number
-  ) => {
-    if (!activeSession) return;
+      if (!response.ok) {
+        let errText = `Request failed (${response.status})`;
+        try {
+          const j = await response.json();
+          if (j?.error) errText = j.error;
+        } catch {
+          // ignore
+        }
+        throw new Error(errText);
+      }
 
-    setSessions((previous) =>
-      previous.map((session) => {
-        if (session.id !== activeSession.id) return session;
+      if (!response.body) {
+        throw new Error('No response stream available.');
+      }
 
-        return {
-          ...session,
-          updatedAt: Date.now(),
-          messages: session.messages.map((message) => {
-            if (message.id !== messageId) return message;
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
 
-            const lines = message.text.split('\n');
-            const target = lines[lineIndex];
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done || controller.signal.aborted) break;
+        buffer += decoder.decode(value, { stream: true });
+        const parts = buffer.split(/\r?\n\r?\n/);
+        buffer = parts.pop() ?? '';
 
-            if (!target) return message;
-
-            if (/^(\s*[-*]\s+)\[ \](\s+.*)$/.test(target)) {
-              lines[lineIndex] = target.replace(
-                /^(\s*[-*]\s+)\[ \](\s+.*)$/,
-                '$1[x]$2'
-              );
-            } else if (/^(\s*[-*]\s+)\[[xX]\](\s+.*)$/.test(target)) {
-              lines[lineIndex] = target.replace(
-                /^(\s*[-*]\s+)\[[xX]\](\s+.*)$/,
-                '$1[ ]$2'
-              );
+        for (const raw of parts) {
+          for (const line of raw.split(/\r?\n/)) {
+            if (!line.startsWith('data:')) continue;
+            const jsonStr = line.slice(5).trim();
+            if (!jsonStr) continue;
+            try {
+              const parsed = JSON.parse(jsonStr);
+              if (parsed.error) throw new Error(parsed.error);
+              if (parsed.text) {
+                setSessions((prev) =>
+                  prev.map((s) =>
+                    s.id === targetSession.id
+                      ? {
+                          ...s,
+                          updatedAt: Date.now(),
+                          messages: s.messages.map((m) =>
+                            m.id === modelMsg.id ? { ...m, text: m.text + parsed.text } : m
+                          ),
+                        }
+                      : s
+                  )
+                );
+              }
+            } catch {
+              // ignore malformed chunk
             }
-
-            return {
-              ...message,
-              text: lines.join('\n'),
-            };
-          }),
-        };
-      })
-    );
+          }
+        }
+      }
+    } catch (err) {
+      if (!(err instanceof Error && err.name === 'AbortError')) {
+        setErrorMessage(err instanceof Error ? err.message : 'Connection error');
+      }
+    } finally {
+      abortControllerRef.current = null;
+      setIsStreaming(false);
+    }
   };
 
-  const handleDeleteSession = (sessionId: string) => {
-    setSessions((previous) =>
-      previous.filter((session) => session.id !== sessionId)
-    );
-
-    if (activeSessionId === sessionId) {
-      cancelCurrentStream();
+  const handleDeleteSession = (id: string) => {
+    setSessions((prev) => prev.filter((s) => s.id !== id));
+    if (activeSessionId === id) {
       setActiveSessionId(null);
       setActiveTab('dashboard');
     }
   };
 
-  const handleClearAllSessions = () => {
-    cancelCurrentStream();
-    setSessions([]);
-    setActiveSessionId(null);
-    setActiveTab('dashboard');
-    setErrorMessage(null);
-  };
-
-  const handleOpenChatTab = () => {
-    if (!activeSession) {
-      ensureOrCreateSession('ai-chat');
-    }
-
-    setActiveTab('chat');
-  };
-
-  const recentSidebarSessions = useMemo(
-    () =>
-      [...sessions]
-        .sort((a, b) => b.updatedAt - a.updatedAt)
-        .slice(0, 6),
-    [sessions]
-  );
-
-  const mobileHeaderTitle =
-    activeTab === 'dashboard'
-      ? 'Dashboard'
-      : activeTab === 'history'
-        ? 'History'
-        : activeTab === 'guide'
-          ? 'Test Guide'
-          : activeSession
-            ? ASSISTANT_MAP[activeSession.assistantId].name
-            : 'AI Chat';
-
   return (
-    <div className="h-[100dvh] w-full flex bg-[#0A0D12] text-[#F1F5F9] overflow-hidden">
-      <aside className="hidden lg:flex w-[272px] shrink-0 flex-col bg-[#0D1118] border-r border-white/[0.07]">
-        <div className="h-14 px-5 flex items-center justify-between border-b border-white/[0.07] shrink-0">
+    <div className="h-[100dvh] w-full flex flex-col bg-[#0A0D12] text-[#F1F5F9] overflow-hidden">
+      <header className="h-12 shrink-0 px-3 border-b border-white/[0.08] bg-[#0D1118] flex items-center justify-between">
+        {activeTab === 'chat' ? (
           <button
             type="button"
             onClick={() => setActiveTab('dashboard')}
-            className="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0 hover:text-teal-300 transition-colors"
+            className="h-10 px-2 rounded-lg flex items-center gap-1 text-slate-300 hover:text-white"
           >
-            ZL AI
+            <ArrowLeft className="w-4 h-4" />
+            <span className="text-xs">Back</span>
           </button>
+        ) : (
+          <span className="font-bold text-base text-white pl-1">ZL AI</span>
+        )}
 
-          <button
-            type="button"
-            onClick={() => handleNewChat()}
-            className="min-h-[36px] px-3 rounded-lg bg-teal-500 hover:bg-teal-400 text-slate-950 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
-          >
-            <Plus className="w-3.5 h-3.5 stroke-[2.5]" aria-hidden="true" />
-            New Chat
-          </button>
-        </div>
+        <span className="text-sm font-semibold text-slate-200 truncate">
+          {activeTab === 'dashboard'
+            ? 'Dashboard'
+            : activeTab === 'history'
+              ? 'History'
+              : activeTab === 'guide'
+                ? 'Test Guide'
+                : activeSession
+                  ? ASSISTANT_MAP[activeSession.assistantId].name
+                  : 'AI Chat'}
+        </span>
 
-        <div className="flex-1 min-h-0 overflow-y-auto px-3 py-4 space-y-6">
-          <nav aria-label="Primary sections" className="space-y-1">
-            <button
-              type="button"
-              onClick={() => setActiveTab('dashboard')}
-              className={`w-full min-h-[40px] px-3 rounded-xl flex items-center gap-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
-                activeTab === 'dashboard'
-                  ? 'bg-white/[0.08] text-white'
-                  : 'text-slate-400 hover:text-white hover:bg-white/[0.04]'
-              }`}
-            >
-              <LayoutGrid className="w-4 h-4 shrink-0" aria-hidden="true" />
-              Dashboard
-            </button>
+        <button
+          type="button"
+          onClick={() => handleNewChat()}
+          className="h-9 px-2.5 rounded-lg bg-teal-500 text-slate-950 text-xs font-semibold flex items-center gap-1"
+        >
+          <Plus className="w-3.5 h-3.5" />
+          New
+        </button>
+      </header>
 
-            <button
-              type="button"
-              onClick={() => setActiveTab('history')}
-              className={`w-full min-h-[40px] px-3 rounded-xl flex items-center justify-between gap-2 text-sm font-medium transition-colors whitespace-nowrap ${
-                activeTab === 'history'
-                  ? 'bg-white/[0.08] text-white'
-                  : 'text-slate-400 hover:text-white hover:bg-white/[0.04]'
-              }`}
-            >
-              <span className="flex items-center gap-2.5">
-                <History className="w-4 h-4 shrink-0" aria-hidden="true" />
-                History
-              </span>
-
-              {sessions.length > 0 && (
-                <span className="text-xs text-slate-500 tabular-nums">
-                  {sessions.length}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('guide')}
-              className={`w-full min-h-[40px] px-3 rounded-xl flex items-center gap-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
-                activeTab === 'guide'
-                  ? 'bg-white/[0.08] text-white'
-                  : 'text-slate-400 hover:text-white hover:bg-white/[0.04]'
-              }`}
-            >
-              <BookOpen className="w-4 h-4 shrink-0" aria-hidden="true" />
-              How to Test
-            </button>
-          </nav>
-
-          <div>
-            <p className="px-3 mb-2 text-xs font-medium text-slate-500">
-              Assistant Studios
-            </p>
-
-            <div className="space-y-0.5">
-              {ASSISTANTS.map((assistant) => {
-                const isSelected =
-                  activeTab === 'chat' &&
-                  activeSession?.assistantId === assistant.id;
-
-                return (
-                  <button
-                    key={assistant.id}
-                    type="button"
-                    onClick={() => handleSelectAssistant(assistant.id)}
-                    className={`w-full min-h-[38px] px-3 rounded-xl flex items-center gap-2.5 text-[13px] transition-colors text-left ${
-                      isSelected
-                        ? 'bg-teal-500/15 text-teal-300 font-medium'
-                        : 'text-slate-300 hover:text-white hover:bg-white/[0.04]'
-                    }`}
-                  >
-                    <AssistantIcon
-                      id={assistant.id}
-                      className={`w-4 h-4 shrink-0 ${
-                        isSelected ? 'text-teal-400' : 'text-slate-400'
-                      }`}
-                    />
-                    <span className="truncate">{assistant.name}</span>
-                  </button>
-                );
-              })}
-            </div>
+      {activeTab === 'chat' && activeSession ? (
+        <main className="flex-1 min-h-0 flex flex-col">
+          <div className="flex-1 overflow-y-auto p-4 space-y-3">
+            {activeSession.messages.length === 0 && (
+              <div className="text-center text-slate-400 text-sm mt-10">
+                Start chatting with <strong className="text-white">{ASSISTANT_MAP[activeSession.assistantId].name}</strong>.
+              </div>
+            )}
+            {activeSession.messages.map((msg) => (
+              <div
+                key={msg.id}
+                className={`p-3 rounded-2xl max-w-[88%] text-sm whitespace-pre-wrap ${
+                  msg.role === 'user'
+                    ? 'ml-auto bg-teal-500/20 text-teal-100 border border-teal-500/30'
+                    : 'mr-auto bg-[#121822] text-slate-100 border border-white/[0.07]'
+                }`}
+              >
+                {msg.text || (msg.role === 'model' && isStreaming ? '...' : '')}
+              </div>
+            ))}
+            {errorMessage && (
+              <div className="p-3 rounded-xl bg-red-500/15 border border-red-500/30 text-red-200 text-xs">
+                {errorMessage}
+              </div>
+            )}
           </div>
 
-          {recentSidebarSessions.length > 0 && (
-            <div>
-              <p className="px-3 mb-2 text-xs font-medium text-slate-500">
-                Recent Chats
-              </p>
-
-              <div className="space-y-0.5">
-                {recentSidebarSessions.map((session) => {
-                  const isSelected =
-                    activeTab === 'chat' &&
-                    activeSessionId === session.id;
-
-                  return (
-                    <button
-                      key={session.id}
-                      type="button"
-                      onClick={() => handleOpenSession(session.id)}
-                      className={`w-full min-h-[36px] px-3 rounded-xl flex items-center gap-2 text-xs transition-colors text-left ${
-                        isSelected
-                          ? 'bg-white/[0.08] text-white font-medium'
-                          : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.04]'
-                      }`}
-                    >
-                      <span className="truncate">{session.title}</span>
-                    </button>
-                  );
-                })}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleSendMessage(activeSession, inputText);
+            }}
+            className="p-3 border-t border-white/[0.08] bg-[#0D1118] flex items-center gap-2"
+          >
+            <input
+              type="text"
+              value={inputText}
+              onChange={(e) => setInputText(e.target.value)}
+              placeholder="Write a message..."
+              className="flex-1 h-11 px-3.5 rounded-xl bg-[#141B26] border border-white/[0.08] text-sm text-white placeholder-slate-500 focus:outline-none focus:border-teal-400"
+            />
+            {isStreaming ? (
+              <button
+                type="button"
+                onClick={() => abortControllerRef.current?.abort()}
+                className="h-11 px-3.5 rounded-xl bg-red-500/80 text-white flex items-center justify-center"
+              >
+                <Square className="w-4 h-4" />
+              </button>
+            ) : (
+              <button
+                type="submit"
+                className="h-11 px-3.5 rounded-xl bg-teal-500 text-slate-950 font-semibold flex items-center justify-center"
+              >
+                <Send className="w-4 h-4" />
+              </button>
+            )}
+          </form>
+        </main>
+      ) : (
+        <main className="flex-1 min-h-0 overflow-y-auto p-4 pb-20 space-y-4">
+          {activeTab === 'dashboard' && (
+            <div className="space-y-4 max-w-2xl mx-auto">
+              <div>
+                <h1 className="text-lg font-bold text-white">ZL AI Workspace</h1>
+                <p className="text-xs text-slate-400">Choose an assistant to start.</p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {ASSISTANTS.map((a) => (
+                  <button
+                    key={a.id}
+                    type="button"
+                    onClick={() => handleSelectAssistant(a.id)}
+                    className="p-4 rounded-2xl bg-[#111722] border border-white/[0.07] hover:border-teal-500/40 text-left transition-colors"
+                  >
+                    <div className="text-sm font-semibold text-white">{a.name}</div>
+                    <div className="text-xs text-slate-400 mt-1">{a.desc}</div>
+                  </button>
+                ))}
               </div>
             </div>
           )}
-        </div>
-      </aside>
 
-      <div className="flex-1 min-w-0 flex flex-col h-[100dvh]">
-        <header className="hidden lg:flex h-14 shrink-0 px-8 border-b border-white/[0.07] items-center justify-between gap-8 bg-[#0A0D12]">
-          <span className="font-display text-sm font-semibold text-white whitespace-nowrap shrink-0">
-            {activeTab === 'dashboard'
-              ? 'ZL AI Dashboard'
-              : activeTab === 'history'
-                ? 'Message History'
-                : activeTab === 'guide'
-                  ? 'Testing & Verification'
-                  : activeSession
-                    ? ASSISTANT_MAP[activeSession.assistantId].name
-                    : 'ZL AI Chat'}
-          </span>
-
-          <nav
-            aria-label="Top navigation"
-            className="flex items-center gap-6 text-sm text-slate-400"
-          >
-            <button
-              type="button"
-              onClick={() => setActiveTab('dashboard')}
-              className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
-                activeTab === 'dashboard'
-                  ? 'text-white font-medium underline underline-offset-8 decoration-teal-400'
-                  : ''
-              }`}
-            >
-              Dashboard
-            </button>
-
-            <button
-              type="button"
-              onClick={handleOpenChatTab}
-              className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
-                activeTab === 'chat'
-                  ? 'text-white font-medium underline underline-offset-8 decoration-teal-400'
-                  : ''
-              }`}
-            >
-              Active Chat
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('history')}
-              className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
-                activeTab === 'history'
-                  ? 'text-white font-medium underline underline-offset-8 decoration-teal-400'
-                  : ''
-              }`}
-            >
-              History
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('guide')}
-              className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
-                activeTab === 'guide'
-                  ? 'text-white font-medium underline underline-offset-8 decoration-teal-400'
-                  : ''
-              }`}
-            >
-              Test Guide
-            </button>
-          </nav>
-
-          <button
-            type="button"
-            onClick={() => handleNewChat()}
-            className="min-h-[38px] px-4 rounded-xl bg-teal-500 hover:bg-teal-400 text-slate-950 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
-          >
-            New Session
-          </button>
-        </header>
-
-        <header className="lg:hidden h-12 shrink-0 px-3 border-b border-white/[0.07] bg-[#0A0D12]/95 backdrop-blur-md flex items-center justify-between gap-2">
-          {activeTab === 'chat' ? (
-            <button
-              type="button"
-              onClick={() => setActiveTab('dashboard')}
-              aria-label="Back to dashboard"
-              className="min-h-[44px] min-w-[44px] -ml-1 rounded-xl flex items-center justify-center text-slate-300 hover:text-white"
-            >
-              <ArrowLeft className="w-5 h-5" aria-hidden="true" />
-            </button>
-          ) : (
-            <span className="font-display text-base font-bold tracking-tight text-white pl-1 whitespace-nowrap shrink-0">
-              ZL AI
-            </span>
+          {activeTab === 'history' && (
+            <div className="space-y-2.5 max-w-2xl mx-auto">
+              {sessions.length === 0 ? (
+                <p className="text-sm text-slate-400 text-center mt-8">No saved chats yet.</p>
+              ) : (
+                sessions.map((s) => (
+                  <div
+                    key={s.id}
+                    className="p-3 rounded-xl bg-[#111722] border border-white/[0.07] flex items-center justify-between gap-2"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleOpenSession(s.id)}
+                      className="flex-1 text-left min-w-0"
+                    >
+                      <div className="text-sm font-medium text-white truncate">{s.title}</div>
+                      <div className="text-xs text-slate-400">{ASSISTANT_MAP[s.assistantId].name}</div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteSession(s.id)}
+                      className="p-2 text-slate-400 hover:text-red-400"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
           )}
 
-          <span className="text-sm font-semibold text-slate-200 truncate">
-            {mobileHeaderTitle}
-          </span>
-
-          {activeTab === 'chat' ? (
-            <button
-              type="button"
-              onClick={() => setActiveTab('history')}
-              aria-label="Open message history"
-              className="min-h-[44px] min-w-[44px] -mr-1 rounded-xl flex items-center justify-center text-slate-300 hover:text-white"
-            >
-              <History className="w-5 h-5" aria-hidden="true" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => handleNewChat()}
-              aria-label="New chat"
-              className="min-h-[44px] min-w-[44px] -mr-1 rounded-xl flex items-center justify-center text-teal-400 hover:text-teal-300"
-            >
-              <Plus className="w-5 h-5" aria-hidden="true" />
-            </button>
-          )}
-        </header>
-
-        {activeTab === 'chat' && activeSession ? (
-          <main className="flex-1 min-h-0 flex flex-col">
-            <ChatView
-              session={activeSession}
-              isStreaming={isStreaming}
-              errorMessage={errorMessage}
-              onSendMessage={(text, attachments) =>
-                handleSendMessageInSession(
-                  activeSession,
-                  text,
-                  attachments
-                )
-              }
-              onStopStreaming={handleStopStreaming}
-              onRetryLast={handleRetryLast}
-              onSwitchAssistant={handleSwitchAssistantInChat}
-              onNewChat={() => handleNewChat(activeSession.assistantId)}
-              onToggleTaskInMessage={handleToggleTaskInMessage}
-            />
-          </main>
-        ) : (
-          <main className="flex-1 min-h-0 overflow-y-auto">
-            {activeTab === 'dashboard' && (
-              <DashboardView
-                sessions={sessions}
-                onSelectAssistant={handleSelectAssistant}
-                onQuickStartPrompt={handleQuickStartPrompt}
-                onOpenSession={handleOpenSession}
-                onOpenGuide={() => setActiveTab('guide')}
-              />
-            )}
-
-            {activeTab === 'history' && (
-              <HistoryView
-                sessions={sessions}
-                activeSessionId={activeSessionId}
-                onOpenSession={handleOpenSession}
-                onDeleteSession={handleDeleteSession}
-                onClearAll={handleClearAllSessions}
-                onStartNewChat={(id) => handleNewChat(id)}
-              />
-            )}
-
-            {activeTab === 'guide' && (
-              <TestGuideView
-                onLaunchSampleTest={handleQuickStartPrompt}
-              />
-            )}
-          </main>
-        )}
-
-        {activeTab !== 'chat' && (
-          <nav
-            aria-label="Mobile bottom navigation"
-            className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#0D1118]/95 backdrop-blur-md border-t border-white/[0.08] pb-safe"
-          >
-            <div className="grid grid-cols-4 h-14 items-center">
+          {activeTab === 'guide' && (
+            <div className="space-y-3 max-w-2xl mx-auto">
+              <h1 className="text-base font-bold text-white">Quick Test</h1>
+              <p className="text-xs text-slate-400">
+                Click below to open AI Chat and send a test message.
+              </p>
               <button
                 type="button"
-                onClick={() => setActiveTab('dashboard')}
-                className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors ${
-                  activeTab === 'dashboard'
-                    ? 'text-teal-400'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
+                onClick={() => {
+                  const s = ensureOrCreateSession('ai-chat');
+                  setActiveTab('chat');
+                  void handleSendMessage(s, 'Hello! Give me a quick intro.');
+                }}
+                className="px-4 py-2.5 rounded-xl bg-teal-500 text-slate-950 text-xs font-semibold"
               >
-                <LayoutGrid className="w-5 h-5" aria-hidden="true" />
-                <span className="text-[10px] font-medium tracking-tight">
-                  Dashboard
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleOpenChatTab}
-                className="min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-slate-400 hover:text-slate-200 transition-colors"
-              >
-                <MessageSquare className="w-5 h-5" aria-hidden="true" />
-                <span className="text-[10px] font-medium tracking-tight">
-                  Chat
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('history')}
-                className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors ${
-                  activeTab === 'history'
-                    ? 'text-teal-400'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <History className="w-5 h-5" aria-hidden="true" />
-                <span className="text-[10px] font-medium tracking-tight">
-                  History
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('guide')}
-                className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors ${
-                  activeTab === 'guide'
-                    ? 'text-teal-400'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <BookOpen className="w-5 h-5" aria-hidden="true" />
-                <span className="text-[10px] font-medium tracking-tight">
-                  Test Guide
-                </span>
+                Run Sample Test
               </button>
             </div>
-          </nav>
-        )}
-      </div>
+          )}
+        </main>
+      )}
+
+      {activeTab !== 'chat' && (
+        <nav className="fixed bottom-0 left-0 right-0 h-14 bg-[#0D1118] border-t border-white/[0.08] grid grid-cols-4 items-center">
+          <button
+            type="button"
+            onClick={() => setActiveTab('dashboard')}
+            className={`flex flex-col items-center justify-center gap-0.5 text-[10px] ${
+              activeTab === 'dashboard' ? 'text-teal-400' : 'text-slate-400'
+            }`}
+          >
+            <LayoutGrid className="w-4 h-4" />
+            Dashboard
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              ensureOrCreateSession('ai-chat');
+              setActiveTab('chat');
+            }}
+            className="flex flex-col items-center justify-center gap-0.5 text-[10px] text-slate-400"
+          >
+            <MessageSquare className="w-4 h-4" />
+            Chat
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('history')}
+            className={`flex flex-col items-center justify-center gap-0.5 text-[10px] ${
+              activeTab === 'history' ? 'text-teal-400' : 'text-slate-400'
+            }`}
+          >
+            <History className="w-4 h-4" />
+            History
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('guide')}
+            className={`flex flex-col items-center justify-center gap-0.5 text-[10px] ${
+              activeTab === 'guide' ? 'text-teal-400' : 'text-slate-400'
+            }`}
+          >
+            <BookOpen className="w-4 h-4" />
+            Test Guide
+          </button>
+        </nav>
+      )}
     </div>
   );
 }
