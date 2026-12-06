@@ -1,4 +1,3 @@
-
 import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
 import {
   AlertCircle,
@@ -150,7 +149,7 @@ export function ChatView({
       setCopiedId(msg.id);
 
       window.setTimeout(() => {
-        setCopiedId((current) => current === msg.id ? null : current);
+        setCopiedId((current) => (current === msg.id ? null : current));
       }, 1800);
     } catch {
       // Clipboard may be unavailable in some browsers.
