@@ -49,7 +49,7 @@ export default async function handler(req: Request): Promise<Response> {
     }
 
     const geminiUrl =
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse';
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse';
 
     const geminiRes = await fetch(geminiUrl, {
       method: 'POST',
