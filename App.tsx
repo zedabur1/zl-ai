@@ -71,7 +71,6 @@ function loadSessions(): ChatSession[] {
 
 function saveSessions(sessions: ChatSession[]) {
   try {
-    // Avoid exceeding localStorage quota with large images
     const lightSessions = sessions.map((s) => ({
       ...s,
       messages: s.messages.map((m) => ({
@@ -132,7 +131,9 @@ function isImageGenerationRequest(text: string): boolean {
     lower.includes('ምስል ስራ') ||
     lower.includes('ምስል ፍጠር') ||
     lower.includes('ስዕል ስራ') ||
-    lower.includes('ስዕል ፍጠር')
+    lower.includes('ስዕል ፍጠር') ||
+    lower.includes('ፍጠርልኝ') ||
+    lower.includes('ስራልኝ')
   );
 }
 
@@ -271,7 +272,8 @@ export default function App() {
           throw new Error(data?.error || `Image generation failed (${res.status})`);
         }
 
-        const imageUrl = data?.imageUrl || (data?.base64Image ? `data:image/png;base64,${data.base64Image}` : '');
+        const imageUrl =
+          data?.imageUrl || (data?.base64Image ? `data:image/png;base64,${data.base64Image}` : '');
         setSessions((prev) =>
           prev.map((s) =>
             s.id === targetSession.id
@@ -434,7 +436,8 @@ export default function App() {
             {activeSession.messages.length === 0 && (
               <div className="text-center text-slate-400 text-sm mt-10 space-y-1">
                 <div>
-                  Start chatting with <strong className="text-white">{ASSISTANT_MAP[activeSession.assistantId].name}</strong>.
+                  Start chatting with{' '}
+                  <strong className="text-white">{ASSISTANT_MAP[activeSession.assistantId].name}</strong>.
                 </div>
                 <div className="text-xs text-slate-500">
                   ምስል መላክ ወይም &ldquo;ምስል ስራ፡ ...&rdquo; በማለት ምስል መፍጠር ትችላለህ።
