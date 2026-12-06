@@ -17,9 +17,11 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const MODEL_NAME = 'gemini-3.5-flash-lite';
+const IMAGE_MODEL_NAME = 'gemini-3.1-flash-lite-image';
 
 const MAX_MESSAGES = 40;
 const MAX_MESSAGE_CHARS = 32000;
+const MAX_IMAGE_PROMPT_CHARS = 4000;
 const MAX_ATTACHMENTS_PER_MSG = 4;
 const MAX_ATTACHMENT_BASE64_CHARS = 8 * 1024 * 1024;
 const MAX_ATTACHMENT_TEXT_CHARS = 120000;
@@ -147,7 +149,7 @@ function formatGeminiError(
   ) {
     return {
       status: 404,
-      message: `Model "${MODEL_NAME}" was not found or is unavailable.`,
+      message: `Requested Gemini model was not found or is unavailable (${readable || raw}).`,
     };
   }
 
@@ -258,10 +260,11 @@ async function startServer() {
       ok: true,
       apiKeyConfigured,
       model: MODEL_NAME,
+      imageModel: IMAGE_MODEL_NAME,
     });
   });
 
-  // AI Chat API
+  // AI Chat + Vision API
   app.post('/api/chat', async (req, res) => {
     const body = req.body as
       | {
@@ -452,6 +455,112 @@ async function startServer() {
 
         res.end();
       }
+    }
+  });
+
+  // Image Generation API
+  app.post('/api/generate-image', async (req, res) => {
+    const body = req.body as { prompt?: unknown } | undefined;
+
+    if (!body || typeof body !== 'object') {
+      res.status(400).json({
+        error: 'Invalid request payload.',
+      });
+      return;
+    }
+
+    const prompt =
+      typeof body.prompt === 'string'
+        ? body.prompt.slice(0, MAX_IMAGE_PROMPT_CHARS).trim()
+        : '';
+
+    if (!prompt) {
+      res.status(400).json({
+        error: 'Image prompt is required.',
+      });
+      return;
+    }
+
+    const ai = createGeminiClient();
+
+    if (!ai) {
+      res.status(503).json({
+        error:
+          'GEMINI_API_KEY is not configured on the server.',
+      });
+      return;
+    }
+
+    try {
+      const maxAttempts = 3;
+      let response:
+        | Awaited<ReturnType<typeof ai.models.generateContent>>
+        | null = null;
+      let lastError: unknown;
+
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        try {
+          response = await ai.models.generateContent({
+            model: IMAGE_MODEL_NAME,
+            contents: prompt,
+            config: {
+              responseModalities: ['TEXT', 'IMAGE'],
+            },
+          });
+          break;
+        } catch (err) {
+          lastError = err;
+
+          if (attempt < maxAttempts && isTransientUpstreamError(err)) {
+            await new Promise((resolve) =>
+              setTimeout(resolve, attempt * 1000)
+            );
+            continue;
+          }
+
+          throw err;
+        }
+      }
+
+      if (!response) {
+        throw lastError ?? new Error('Unable to generate image.');
+      }
+
+      let textMessage = '';
+      let base64Image = '';
+      let mimeType = 'image/png';
+
+      const parts = response.candidates?.[0]?.content?.parts ?? [];
+      for (const part of parts) {
+        if (typeof part.text === 'string' && part.text.trim()) {
+          textMessage += (textMessage ? '\n' : '') + part.text.trim();
+        }
+        if (part.inlineData?.data) {
+          base64Image = part.inlineData.data;
+          if (part.inlineData.mimeType) {
+            mimeType = part.inlineData.mimeType;
+          }
+        }
+      }
+
+      if (!base64Image) {
+        res.status(422).json({
+          error:
+            textMessage ||
+            'No image was returned for this prompt. Try describing the image more clearly.',
+        });
+        return;
+      }
+
+      res.json({
+        message: textMessage || 'ምስሉ ተፈጥሯል፦',
+        imageUrl: `data:${mimeType};base64,${base64Image}`,
+      });
+    } catch (err) {
+      const formatted = formatGeminiError(err);
+      res.status(formatted.status).json({
+        error: formatted.message,
+      });
     }
   });
 
